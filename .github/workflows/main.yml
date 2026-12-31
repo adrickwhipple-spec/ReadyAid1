@@ -1,0 +1,88 @@
+name: ReadyAid Android APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Unpack source zip
+        shell: bash
+        run: |
+          zip=$(ls ReadyAid-Source-v3*.zip 2>/dev/null | tail -n 1 || true)
+          if [ -n "$zip" ]; then
+            echo "Unpacking $zip"
+            rm -rf /tmp/src app
+            unzip -q "$zip" -d /tmp/src
+            found=$(find /tmp/src -name settings.gradle | head -n 1)
+            if [ -z "$found" ]; then echo "::error::No settings.gradle inside $zip"; exit 1; fi
+            cp -a "$(dirname "$found")"/app "$(dirname "$found")"/*.gradle "$(dirname "$found")"/gradle.properties .
+          fi
+          for f in settings.gradle build.gradle gradle.properties app/build.gradle app/src/main/AndroidManifest.xml; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Missing $f. Upload ReadyAid-Source-v3.zip to the top level of the repository. Files there now: $(ls | tr '\n' ' ')"
+              exit 1
+            fi
+          done
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK tools
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android platform and build tools
+        run: |
+          yes | sdkmanager --licenses
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Gradle 8.9 (cache disabled)
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.9'
+          cache-disabled: true
+
+      - name: Print build environment
+        run: |
+          java -version
+          gradle --version
+          sdkmanager --list_installed
+
+      - name: Build debug APK
+        shell: bash
+        run: |
+          if ! gradle --no-daemon --stacktrace --warning-mode all clean assembleDebug 2>&1 | tee build.log; then
+            msg=$(grep -E -A6 "What went wrong|error:" build.log | head -n 20 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Gradle build failed::$msg"
+            exit 1
+          fi
+
+      - name: Confirm APK exists
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          echo "APK successfully created:"
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ReadyAid-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
